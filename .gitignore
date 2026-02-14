@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.worktrees/
+.ai/
+*.tsbuildinfo
+*.png
+*.db
+.DS_Store
+pi.sh
+pi-run.sh

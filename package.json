@@ -1,0 +1,24 @@
+{
+  "name": "conductor-v3",
+  "version": "3.0.0",
+  "type": "module",
+  "bin": {
+    "conductor-v3": "./dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/main.js && mkdir -p dist/scripts && cp src/scripts/tmux-status.sh dist/scripts/ && chmod +x dist/scripts/tmux-status.sh",
+    "dev": "tsx src/main.ts",
+    "install:all": "npm install",
+    "start": "node dist/main.js",
+    "link": "npm run build && npm link"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.10",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "zod": "^4.3.6"
+  }
+}

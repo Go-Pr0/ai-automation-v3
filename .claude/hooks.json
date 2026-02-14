@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "tool == \"Edit\" && tool_input.file_path matches \"\\\\.(py)$\"",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "#!/bin/bash\ninput=$(cat)\nfile_path=$(echo \"$input\" | jq -r '.tool_input.file_path // \"\"')\nif [ -n \"$file_path\" ] && [ -f \"$file_path\" ]; then\n  prints=$(grep -n \"print(\" \"$file_path\" 2>/dev/null | head -3 || true)\n  if [ -n \"$prints\" ]; then\n    echo \"[Hook] print() found in $file_path - remove before commit\" >&2\n    echo \"$prints\" >&2\n  fi\nfi\necho \"$input\""
+          }
+        ],
+        "description": "Warn about print() statements in Python files"
+      },
+      {
+        "matcher": "tool == \"Edit\" && tool_input.file_path matches \"\\\\.(tsx?|jsx?)$\"",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "#!/bin/bash\ninput=$(cat)\nfile_path=$(echo \"$input\" | jq -r '.tool_input.file_path // \"\"')\nif [ -n \"$file_path\" ] && [ -f \"$file_path\" ]; then\n  logs=$(grep -n \"console\\.log\" \"$file_path\" 2>/dev/null | head -3 || true)\n  if [ -n \"$logs\" ]; then\n    echo \"[Hook] console.log found in $file_path - remove before commit\" >&2\n    echo \"$logs\" >&2\n  fi\nfi\necho \"$input\""
+          }
+        ],
+        "description": "Warn about console.log in TypeScript/JavaScript files"
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "#!/bin/bash\nif git rev-parse --git-dir > /dev/null 2>&1; then\n  modified=$(git diff --name-only HEAD 2>/dev/null | head -20 || true)\n  if [ -n \"$modified\" ]; then\n    py_prints=$(echo \"$modified\" | xargs -I{} grep -l \"print(\" {} 2>/dev/null | head -5 || true)\n    js_logs=$(echo \"$modified\" | xargs -I{} grep -l \"console.log\" {} 2>/dev/null | head -5 || true)\n    if [ -n \"$py_prints\" ] || [ -n \"$js_logs\" ]; then\n      echo \"[Hook] Debug statements found in modified files - remove before commit\" >&2\n    fi\n  fi\nfi"
+          }
+        ],
+        "description": "Final check for debug statements before session ends"
+      }
+    ]
+  }
+}
