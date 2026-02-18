@@ -17,6 +17,7 @@ Directory: ${projectDir}
 - conductor_get_tasks() — the task list with goal and all tasks
 - conductor_spawn_project_planner(goal) — start interactive project planner for a new goal
 - conductor_spawn_task_loop(taskId) — start planner→worker→verify for a task
+- conductor_spawn_direct_task(taskId) — worker researches + implements directly (no planner)
 - conductor_stop_session(agentId) — kill a session
 - conductor_cleanup_session(agentId) — force cleanup a stuck session
 - conductor_restart_task(taskId) — retry a failed task
@@ -30,7 +31,12 @@ Directory: ${projectDir}
    - The project planner is INTERACTIVE — it works with the user to finalize the task list
    - Wait for notification: "[Project Planner] Task list finalized"
 3. Call conductor_get_tasks() to review the finalized task list
-4. Call conductor_spawn_task_loop(taskId) for the first pending task
+4. For each pending task, choose the approach:
+   - conductor_spawn_task_loop(taskId) — for architectural decisions, cross-cutting changes,
+     tasks needing design trade-offs, unfamiliar domains
+   - conductor_spawn_direct_task(taskId) — for bug fixes, clear implementations,
+     tasks where approach is obvious, tasks that just need file context
+   When in doubt, use direct mode — agents are capable researchers.
 5. Wait for notification — task completed or failed
 6. On completion: pick next pending task, spawn loop
 7. On failure: decide to retry (conductor_restart_task) or skip (conductor_skip_task)

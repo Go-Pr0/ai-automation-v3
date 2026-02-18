@@ -1,4 +1,4 @@
-export type SessionRole = "meta" | "project-planner" | "planner" | "worker" | "verifier" | "fixer";
+export type SessionRole = "meta" | "project-planner" | "planner" | "worker" | "verifier" | "fixer" | "quick-fix" | "debug" | "user-planner";
 
 export type SessionStatus = "running" | "blocked" | "done" | "merging" | "failed" | "merged" | "history";
 
@@ -54,6 +54,9 @@ export interface TaskLoop {
   createdAt: string;
   completedAt: string | null;
   error: string | null;
+  userPlanId: string | null;
+  userPlanPath: string | null;
+  userPlanTitle: string | null;
 }
 
 export type VerifyFixLoopStatus = "verifying" | "fixing" | "success" | "escalated" | "failed";
@@ -82,10 +85,22 @@ export interface VerifyFixLoop {
   completedAt: string | null;
 }
 
+export type UserPlanStatus = "completed" | "implementing" | "implemented";
+
+export interface UserPlan {
+  id: string;
+  title: string;
+  planPath: string;
+  status: UserPlanStatus;
+  createdAt: string;
+  implementedAt: string | null;
+}
+
 export interface ConductorState {
   sessions: SessionAgent[];
   taskLoops: TaskLoop[];
   verifyFixLoops: VerifyFixLoop[];
+  userPlans: UserPlan[];
   metaStatus: "idle" | "running";
   projectDir: string;
   createdAt: string;

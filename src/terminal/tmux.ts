@@ -25,7 +25,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { execSync } from "node:child_process";
 import { clog, clogError } from "../utils/file-logger.js";
-import { CONDUCTOR_DIST_DIR, getTmuxSession } from "../config.js";
+import { CONDUCTOR_DIST_DIR } from "../config.js";
 
 // ═══════════════════════════════════════════════════════════════════
 // CORE EXEC UTILITIES
@@ -466,15 +466,12 @@ export function removeDebugVerifierPane(session: string, parentPaneId?: string):
   }
 }
 
-// Legacy aliases for backward compatibility
 export const createDebugPane = createInteractivePane;
 export function removeDebugPane(session: string): void {
-  // Legacy - now a no-op since we track by pane ID
-  clog("tmux:removeDebugPane", `(legacy) called - use removeInteractivePane instead`);
+  clog("tmux:removeDebugPane", `called - use removeInteractivePane instead`);
 }
 
 export function getDebugPaneId(session: string): string | null {
-  // Legacy - return first interactive pane if any
   const state = getLayoutState(session);
   return state.interactivePaneIds[0] ?? null;
 }
@@ -581,50 +578,32 @@ export function clearChildPaneTracking(session: string): void {
 // PIPE COMMUNICATION
 // ═══════════════════════════════════════════════════════════════════
 
+export function isPipeHealthy(pipePath: string): boolean {
+  try {
+    const stats = fs.statSync(pipePath);
+    return stats.isFIFO();
+  } catch {
+    return false;
+  }
+}
+
 export function sendToPipe(pipePath: string, message: string): void {
   clog("tmux:sendToPipe", `pipe=${pipePath} message=${message.slice(0, 200)}`);
-  const escaped = message.replace(/'/g, "'\\''");
   const p = JSON.stringify(pipePath);
+  const byteLength = Buffer.byteLength(message, "utf-8");
+  const framed = `${byteLength}:${message}`;
+  const escapedFramed = framed.replace(/'/g, "'\\''");
   execSync(
     [
       `for i in $(seq 1 60); do [ -p ${p} ] && break; sleep 0.5; done`,
       `[ -p ${p} ] || exit 1`,
-      `(printf '%s\\n' '${escaped}' > ${p}) &`,
+      `(printf '%s\\n' '${escapedFramed}' > ${p}) &`,
       `wpid=$!\nfor i in $(seq 1 20); do kill -0 $wpid 2>/dev/null || exit 0; sleep 0.5; done`,
       `kill $wpid 2>/dev/null; exit 1`,
     ].join("\n"),
     { shell: "/bin/bash", timeout: 45000, stdio: "ignore" },
   );
   clog("tmux:sendToPipe", `pipe message sent successfully`);
-}
-
-export function sendKeysToPane(paneId: string, message: string): void {
-  const sanitized = message.replace(/[\r\n]+/g, " ");
-  clog("tmux:sendKeysToPane", `pane=${paneId} message=${sanitized.slice(0, 200)}`);
-
-  const bufName = `cond-${process.pid}-${Date.now()}`;
-  const tmpPath = path.join("/tmp", `${bufName}.txt`);
-  fs.writeFileSync(tmpPath, sanitized);
-  try {
-    exec(`tmux load-buffer -b ${bufName} ${JSON.stringify(tmpPath)}`);
-    exec(`tmux paste-buffer -t ${paneId} -b ${bufName} -dr`);
-    // Ink's React state batching needs time to commit the pasted text
-    // before Enter fires — without this gap, Enter can submit empty input.
-    // The PTY wrapper's send_line uses the same pattern (ENTER_DELAY = 0.05s).
-    execSync("sleep 0.15", { stdio: "ignore" });
-    exec(`tmux send-keys -t ${paneId} Enter`);
-    clog("tmux:sendKeysToPane", `sent via tmux send-keys (buf=${bufName})`);
-  } finally {
-    try { fs.unlinkSync(tmpPath); } catch { /* cleanup best-effort */ }
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// PANE TARGET HELPERS
-// ═══════════════════════════════════════════════════════════════════
-
-export function getMetaPaneTarget(projectDir: string): string {
-  return `${getTmuxSession(projectDir)}:main.0`;
 }
 
 // ═══════════════════════════════════════════════════════════════════

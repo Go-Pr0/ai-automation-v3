@@ -1,13 +1,15 @@
+import path from "node:path";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { sendKeysToPane, paneExists } from "../terminal/tmux.js";
+import { sendToPipe, paneExists } from "../terminal/tmux.js";
 import { getState, updateSessionInState, removeTaskLoopFromState, updateTaskLoopInState } from "./state-manager.js";
 import { completeSession } from "../sessions/completion.js";
-import { spawnTaskLoop } from "../sessions/loop.js";
+import { spawnTaskLoop, spawnDirectTask } from "../sessions/loop.js";
 import { readTaskList, updateTask } from "../tasks/manager.js";
 import { startSession, generateSessionId } from "../sessions/fork.js";
 import { buildProjectPlannerPrompt } from "../sessions/prompts/project-planner.js";
 import { getModelForAgent } from "../config/settings.js";
+import { pipesDir } from "../config.js";
 import { textResult, errorResult } from "./shared.js";
 import { mcpLog } from "./logger.js";
 import { clog } from "../utils/file-logger.js";
@@ -134,6 +136,30 @@ export function registerMetaTools(server: McpServer, projectDir: string): void {
   );
 
   server.tool(
+    "conductor_spawn_direct_task",
+    "Start a worker directly (no planner). Worker researches and implements. Use for implementation tasks, bug fixes, and non-architectural work.",
+    { taskId: z.number().describe("The task ID to start") },
+    async ({ taskId }) => {
+      const taskList = await readTaskList(projectDir);
+      if (!taskList) return errorResult("No task list found.");
+
+      const task = taskList.tasks.find((t) => t.id === taskId);
+      if (!task) return errorResult(`Task ${taskId} not found.`);
+      if (task.status !== "pending") return errorResult(`Task ${taskId} is ${task.status}, not pending.`);
+
+      const state = await getState(projectDir);
+      const existingLoop = state.taskLoops.find((l) => l.taskId === taskId);
+      if (existingLoop && existingLoop.status !== "completed" && existingLoop.status !== "failed") {
+        return errorResult(`Task ${taskId} already has an active loop (${existingLoop.status}).`);
+      }
+
+      await spawnDirectTask(taskId, projectDir);
+      mcpLog(`Spawned direct task for task ${taskId}`);
+      return textResult(`Direct worker started for task ${taskId}: ${task.title}. Worker will research and implement. You'll be notified when it completes.`);
+    },
+  );
+
+  server.tool(
     "conductor_stop_session",
     "Kill a session and clean up. Also fails the associated task loop if one exists.",
     { agentId: z.string().describe("The session agent ID to stop") },
@@ -195,7 +221,8 @@ export function registerMetaTools(server: McpServer, projectDir: string): void {
       if (!session) return errorResult(`Session ${agentId} not found.`);
       if (session.status !== "running") return errorResult(`Session ${agentId} is ${session.status}, not running.`);
 
-      sendKeysToPane(session.tmuxPaneId, message);
+      const pipePath = path.join(pipesDir(projectDir), `${agentId}.pipe`);
+      sendToPipe(pipePath, message);
       return textResult(`Message sent to ${agentId}.`);
     },
   );

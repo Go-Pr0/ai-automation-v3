@@ -3,7 +3,7 @@ import path from "node:path";
 import { stateFile, aiDir } from "../config.js";
 import { readJson, writeJson, exists } from "../utils/fs.js";
 import { clog } from "../utils/file-logger.js";
-import type { ConductorState, SessionAgent, TaskLoop, VerifyFixLoop } from "../types.js";
+import type { ConductorState, SessionAgent, TaskLoop, VerifyFixLoop, UserPlan } from "../types.js";
 
 const STATE_LOCK_FILENAME = "state.lock";
 const STATE_LOCK_STALE_MS = 10_000;
@@ -89,6 +89,9 @@ export async function loadState(projectDir: string): Promise<ConductorState | nu
     if (!state.verifyFixLoops) {
       (state as ConductorState).verifyFixLoops = [];
     }
+    if (!state.userPlans) {
+      (state as ConductorState).userPlans = [];
+    }
     return state;
   }
   return null;
@@ -107,6 +110,7 @@ export function createInitialState(projectDir: string): ConductorState {
     sessions: [],
     taskLoops: [],
     verifyFixLoops: [],
+    userPlans: [],
     metaStatus: "idle",
     projectDir,
     createdAt: new Date().toISOString(),
@@ -200,6 +204,29 @@ export function findVerifyFixLoopByVerifier(
   return state.verifyFixLoops.find((l) =>
     l.iterations.some((it) => it.verifierId === verifierId),
   );
+}
+
+export function addUserPlan(
+  state: ConductorState,
+  plan: UserPlan,
+): ConductorState {
+  return {
+    ...state,
+    userPlans: [...(state.userPlans ?? []), plan],
+  };
+}
+
+export function updateUserPlan(
+  state: ConductorState,
+  planId: string,
+  update: Partial<UserPlan>,
+): ConductorState {
+  return {
+    ...state,
+    userPlans: (state.userPlans ?? []).map((p) =>
+      p.id === planId ? { ...p, ...update } : p,
+    ),
+  };
 }
 
 export function findVerifyFixLoopByFixer(

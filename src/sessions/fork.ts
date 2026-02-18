@@ -52,7 +52,7 @@ export async function startSession(options: StartSessionOptions): Promise<Sessio
   let branch: string | null = null;
 
   try {
-    if ((role === "worker" || role === "fixer") && !worktreePath) {
+    if ((role === "worker" || role === "fixer" || role === "quick-fix" || role === "debug") && !worktreePath) {
       clog("fork:startSession", `creating worktree for ${role}...`);
       const worktree = createWorktree(id, projectDir);
       worktreeCreated = true;

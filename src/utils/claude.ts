@@ -7,18 +7,20 @@ import { clog } from "./file-logger.js";
 const PTY_WRAPPER = `#!/usr/bin/env python3
 """PTY wrapper — enables programmatic input to Claude via named pipe.
 
-Buffers pipe messages until Claude is ready (detected by output + startup delay).
-This avoids Node.js TCSAFLUSH discarding input during Ink TUI initialization.
+Messages use length-prefixed framing: "LEN:message\\n"
+Buffers pipe messages until Claude is ready (detected by prompt pattern + settle time).
 
 Text and Enter are sent as separate writes with a gap so Ink's React state
 batching commits the input value before the submit handler fires.
 """
-import sys, os, pty, tty, select, signal, termios, fcntl, time, traceback
+import sys, os, pty, tty, select, signal, termios, fcntl, time, traceback, re
 
 STDIN = sys.stdin.fileno()
 STDOUT = sys.stdout.fileno()
-STARTUP_DELAY = 5.0
-ENTER_DELAY = 0.05
+ENTER_DELAY = 0.10
+READY_SETTLE_TIME = 1.0
+STARTUP_TIMEOUT = 15.0
+READY_PATTERN = re.compile(r'(>|Claude|\\$)')
 
 log_fd = None
 
@@ -43,6 +45,50 @@ def send_line(master_fd, text):
     os.write(master_fd, text.encode())
     time.sleep(ENTER_DELAY)
     os.write(master_fd, b'\\r')
+    time.sleep(ENTER_DELAY)
+    os.write(master_fd, b'\\r')
+
+def read_framed_messages(pipe_buffer):
+    """Parse length-prefixed frames from buffer: 'LEN:message\\n'
+    Returns (messages, remaining_buffer)."""
+    messages = []
+    buf = pipe_buffer
+    while buf:
+        # Try to find a framed message: digits followed by colon
+        colon_idx = buf.find(':')
+        newline_idx = buf.find('\\n')
+
+        # Check for length-prefixed frame
+        if colon_idx > 0 and colon_idx <= 10:
+            prefix = buf[:colon_idx]
+            if prefix.isdigit():
+                expected_len = int(prefix)
+                payload_start = colon_idx + 1
+                payload_end = payload_start + expected_len
+                # Check if we have enough data (payload + trailing newline)
+                if len(buf) >= payload_end:
+                    message = buf[payload_start:payload_end]
+                    messages.append(message)
+                    # Skip past payload + optional trailing newline
+                    rest_start = payload_end
+                    if rest_start < len(buf) and buf[rest_start] == '\\n':
+                        rest_start += 1
+                    buf = buf[rest_start:]
+                    continue
+                else:
+                    # Partial frame — wait for more data
+                    break
+
+        # Fallback: treat as plain text line (backward compat)
+        if newline_idx >= 0:
+            line = buf[:newline_idx]
+            if line:
+                messages.append(line)
+            buf = buf[newline_idx + 1:]
+        else:
+            # No newline yet — partial data, keep in buffer
+            break
+    return messages, buf
 
 def main():
     global log_fd
@@ -99,7 +145,6 @@ def main():
         try:
             os.execvp(cmd[0], cmd)
         except Exception as e:
-            # execvp failed — write to stderr before exiting
             print(f"ERROR: pty-wrapper child: execvp failed: {e}", file=sys.stderr)
             sys.exit(1)
         sys.exit(1)
@@ -118,7 +163,9 @@ def main():
 
     ready = False
     first_output_time = None
+    prompt_detected_time = None
     buffered = []
+    pipe_buffer = ""
     loop_count = 0
     exit_reason = "unknown"
 
@@ -145,11 +192,14 @@ def main():
                         log(f"master_fd EOF — child process exited (loop #{loop_count})")
                         break
                     os.write(STDOUT, data)
-                    # Log child output for debugging (strip ANSI codes for readability)
                     try:
                         text = data.decode('utf-8', errors='replace').strip()
                         if text:
                             log(f"child output [{len(data)}b]: {text[:500]}")
+                            # Check for prompt pattern indicating readiness
+                            if not ready and prompt_detected_time is None and READY_PATTERN.search(text):
+                                prompt_detected_time = time.monotonic()
+                                log(f"prompt pattern detected, will be ready after {READY_SETTLE_TIME}s settle")
                     except Exception:
                         pass
                     if first_output_time is None:
@@ -177,23 +227,33 @@ def main():
                 try:
                     data = os.read(pipe_fd, 65536)
                     if data:
-                        lines = data.decode().splitlines()
-                        log(f"pipe: received {len(lines)} line(s)")
-                        for line in lines:
-                            if not line: continue
+                        pipe_buffer += data.decode()
+                        messages, pipe_buffer = read_framed_messages(pipe_buffer)
+                        log(f"pipe: parsed {len(messages)} message(s), buffer remaining={len(pipe_buffer)}")
+                        for msg in messages:
+                            if not msg: continue
                             if ready:
-                                send_line(master_fd, line)
-                                log(f"pipe: sent line to child: {line[:100]}")
+                                send_line(master_fd, msg)
+                                log(f"pipe: sent message to child: {msg[:100]}")
                             else:
-                                buffered.append(line)
-                                log(f"pipe: buffered line (not ready): {line[:100]}")
+                                buffered.append(msg)
+                                log(f"pipe: buffered message (not ready): {msg[:100]}")
                 except OSError as e:
                     log(f"pipe read error (non-fatal): {e}")
 
-            if not ready and first_output_time is not None:
-                if time.monotonic() - first_output_time >= STARTUP_DELAY:
+            # Readiness detection: pattern-based with settle time, timeout as fallback
+            if not ready:
+                now = time.monotonic()
+                became_ready = False
+                if prompt_detected_time is not None and now - prompt_detected_time >= READY_SETTLE_TIME:
+                    became_ready = True
+                    log(f"child ready: prompt pattern + {READY_SETTLE_TIME}s settle")
+                elif first_output_time is not None and now - first_output_time >= STARTUP_TIMEOUT:
+                    became_ready = True
+                    log(f"child ready: startup timeout ({STARTUP_TIMEOUT}s) fallback")
+                if became_ready:
                     ready = True
-                    log(f"child ready after {STARTUP_DELAY}s delay, flushing {len(buffered)} buffered messages")
+                    log(f"flushing {len(buffered)} buffered messages")
                     for msg in buffered:
                         send_line(master_fd, msg)
                         log(f"flushed buffered: {msg[:100]}")
@@ -289,6 +349,7 @@ function buildFreshLauncherScript(
   const modelFlag = model ? ` --model ${model}` : "";
   return [
     "#!/usr/bin/env bash",
+    'export PATH="$HOME/.local/bin:$PATH"',
     "export MCP_TIMEOUT=30000",
     ...buildEnvExports(conductorEnv),
     `echo "[$(date -u +%Y-%m-%dT%H:%M:%S)] launcher: starting fresh session" >> '${logFile}'`,
@@ -315,6 +376,7 @@ function buildForkLauncherScript(
   const modelFlag = model ? ` --model ${model}` : "";
   return [
     "#!/usr/bin/env bash",
+    'export PATH="$HOME/.local/bin:$PATH"',
     "export MCP_TIMEOUT=30000",
     ...buildEnvExports(conductorEnv),
     `echo "[$(date -u +%Y-%m-%dT%H:%M:%S)] launcher: forking from ${parentSessionId}" >> '${logFile}'`,
@@ -339,6 +401,7 @@ function buildResumeLauncherScript(
   const modelFlag = model ? ` --model ${model}` : "";
   return [
     "#!/usr/bin/env bash",
+    'export PATH="$HOME/.local/bin:$PATH"',
     "export MCP_TIMEOUT=30000",
     ...buildEnvExports(conductorEnv),
     `echo "[$(date -u +%Y-%m-%dT%H:%M:%S)] launcher: resuming session ${resumeSessionId}" >> '${logFile}'`,

@@ -7,6 +7,9 @@ import { registerProjectPlannerTools } from "./project-planner-tools.js";
 import { registerPlannerTools } from "./planner-tools.js";
 import { registerWorkerTools } from "./worker-tools.js";
 import { registerVerifierTools } from "./verifier-tools.js";
+import { registerQuickFixTools } from "./quick-fix-tools.js";
+import { registerDebugTools } from "./debug-tools.js";
+import { registerUserPlannerTools } from "./user-planner-tools.js";
 import { mcpLog } from "./logger.js";
 import { clog, clogError } from "../utils/file-logger.js";
 
@@ -41,6 +44,18 @@ switch (config.role) {
   case "verifier":
     if (!config.sessionId) throw new Error("CONDUCTOR_SESSION_ID required for verifier");
     registerVerifierTools(server, config.projectDir, config.sessionId);
+    break;
+  case "quick-fix":
+    if (!config.sessionId) throw new Error("CONDUCTOR_SESSION_ID required for quick-fix");
+    registerQuickFixTools(server, config.projectDir, config.sessionId);
+    break;
+  case "debug":
+    if (!config.sessionId) throw new Error("CONDUCTOR_SESSION_ID required for debug");
+    registerDebugTools(server, config.projectDir, config.sessionId);
+    break;
+  case "user-planner":
+    if (!config.sessionId) throw new Error("CONDUCTOR_SESSION_ID required for user-planner");
+    registerUserPlannerTools(server, config.projectDir, config.sessionId);
     break;
   default:
     throw new Error(`Invalid CONDUCTOR_ROLE: "${config.role}"`);

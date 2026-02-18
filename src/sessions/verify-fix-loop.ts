@@ -147,7 +147,7 @@ export async function progressAfterIssuesReported(
     try {
       const { readTaskList } = await import("../tasks/manager.js");
       const taskList = await readTaskList(projectDir);
-      const goal = taskList?.goal ?? "";
+      const goal = taskList?.goal ?? check.taskTitle;
 
       const worktree = createWorktree(check.fixerId, projectDir);
       await initWorktreeAiDirs(worktree.path);
@@ -256,7 +256,7 @@ export async function progressAfterFixerMerged(
   try {
     const { readTaskList } = await import("../tasks/manager.js");
     const taskList = await readTaskList(projectDir);
-    const goal = taskList?.goal ?? "";
+    const goal = taskList?.goal ?? check.taskTitle;
 
     const prompt = buildVerifierPrompt(
       check.nextVerifierId,
@@ -318,10 +318,12 @@ export async function progressAfterVerified(
 
   if (check === null || check.action === "already_progressed") return;
 
-  await completeSession(verifierId, projectDir);
   await progressAfterVerifySuccess(check.taskId, projectDir);
-
   mcpLog(`[vf-loop] Loop ${check.loopId} succeeded after ${check.iterationCount} iterations`);
+
+  // Kill verifier pane AFTER notifyMeta has been sent (progressAfterVerifySuccess calls notifyMeta).
+  // completeSession kills this process tree, so nothing after it executes.
+  await completeSession(verifierId, projectDir);
 }
 
 async function escalateLoop(

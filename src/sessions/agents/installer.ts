@@ -10,6 +10,9 @@ const AGENTS_BY_ROLE: Record<SessionRole, string[]> = {
   worker: ["backend.md", "backend-lite.md", "frontend.md", "frontend-lite.md", "web-search.md", "bug-tracer.md"],
   verifier: ["bug-tracer.md"],
   fixer: ["backend.md", "backend-lite.md", "frontend.md", "frontend-lite.md", "web-search.md", "bug-tracer.md"],
+  "quick-fix": [],
+  "debug": ["bug-tracer.md", "file-explorer.md", "web-search.md"],
+  "user-planner": ["file-explorer.md", "web-search.md"],
 };
 
 export async function installAgentDefinitions(

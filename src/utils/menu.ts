@@ -2,7 +2,7 @@
  * Interactive Menu - Arrow key navigation with Enter to select.
  * Designed for use inside tmux display-popup.
  */
-import readline from "node:readline";
+import { createInterface } from "node:readline";
 
 export interface MenuItem {
   key: string;
@@ -106,5 +106,24 @@ export async function showMenu(
     };
 
     process.stdin.on("data", onKeypress);
+  });
+}
+
+export async function promptInput(prompt: string): Promise<string | null> {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
+  return new Promise((resolve) => {
+    rl.question(`${BOLD}${prompt}${RESET} `, (answer) => {
+      rl.close();
+      const trimmed = answer.trim();
+      resolve(trimmed || null);
+    });
+
+    rl.on("close", () => {
+      resolve(null);
+    });
   });
 }

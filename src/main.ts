@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
+import path from "node:path";
 import { startMetaOrchestrator } from "./meta/session.js";
-import { getTmuxSession, aiDir } from "./config.js";
-import { killSession, ensurePaneKilled, hasSession, sendKeysToPane, getMetaPaneTarget } from "./terminal/tmux.js";
+import { getTmuxSession, aiDir, metaPipePath, pipesDir } from "./config.js";
+import { killSession, ensurePaneKilled, hasSession, sendToPipe } from "./terminal/tmux.js";
 import { getState, updateSessionInState } from "./mcp/state-manager.js";
 import { removeAllWorktrees } from "./git/worktree.js";
 import { ensureGitRepo, ensureInitialCommit } from "./git/operations.js";
@@ -20,9 +21,15 @@ import {
 } from "./config/settings.js";
 import { ALL_AGENT_TYPES, AGENT_DESCRIPTIONS, DEFAULT_AGENT_MODELS } from "./config/agent-models.js";
 import { readTaskList } from "./tasks/manager.js";
-import { showMenu } from "./utils/menu.js";
+import { showMenu, promptInput } from "./utils/menu.js";
 import { startSession, generateSessionId } from "./sessions/fork.js";
 import { buildProjectPlannerPrompt } from "./sessions/prompts/project-planner.js";
+import { buildQuickFixPrompt } from "./sessions/prompts/quick-fix.js";
+import { buildDebugPrompt } from "./sessions/prompts/debug.js";
+import { buildUserPlannerPrompt } from "./sessions/prompts/user-planner.js";
+import { buildUserWorkerPrompt } from "./sessions/prompts/user-worker.js";
+import { updateUserPlanInState, addTaskLoopToState } from "./mcp/state-manager.js";
+import type { TaskLoop } from "./types.js";
 
 type ParsedAction =
   | { action: "start" }
@@ -239,7 +246,7 @@ async function handleCleanup(projectDir: string): Promise<void> {
 function notifyMetaIfRunning(projectDir: string, message: string): void {
   if (hasSession(getTmuxSession(projectDir))) {
     try {
-      sendKeysToPane(getMetaPaneTarget(projectDir), message);
+      sendToPipe(metaPipePath(projectDir), message);
     } catch {
       log.warn("Could not reach meta-orchestrator");
     }
@@ -260,10 +267,11 @@ async function handleMessage(
       log.error(`Session ${target} not found`);
       return;
     }
-    sendKeysToPane(session.tmuxPaneId, content);
+    const pipePath = path.join(pipesDir(projectDir), `${target}.pipe`);
+    sendToPipe(pipePath, content);
     log.success(`Message sent to ${target}`);
   } else {
-    sendKeysToPane(getMetaPaneTarget(projectDir), content);
+    sendToPipe(metaPipePath(projectDir), content);
     log.success("Message sent to meta-orchestrator");
   }
 }
@@ -348,20 +356,46 @@ async function handleSettingsReset(projectDir: string, agentTypeStr?: string): P
 
 async function handleMenu(projectDir: string): Promise<void> {
   const selected = await showMenu("Conductor Menu", [
-    { key: "planner", label: "Project Planner", description: "Interactive planning session" },
+    { key: "project-planner", label: "Project Planner", description: "Interactive planning session" },
+    { key: "quick-fix", label: "Quick Fix", description: "Small targeted changes" },
+    { key: "debug", label: "Debug Session", description: "Interactive debugging" },
+    { key: "planner", label: "Planner", description: "Create a detailed implementation plan" },
+    { key: "implement-plan", label: "Implement Plan", description: "Execute a stored plan" },
+    { key: "status", label: "Status", description: "View sessions and tasks" },
+    { key: "settings", label: "Settings", description: "Configure agent models" },
     { key: "quit", label: "Quit Conductor", description: "Stop all sessions and exit" },
     { key: "exit", label: "Exit Menu" },
   ]);
 
   if (!selected || selected.key === "exit") {
-    // Explicitly exit cleanly so tmux popup closes immediately
     process.exit(0);
   }
 
-  if (selected.key === "planner") {
-    await handleMenuProjectPlanner(projectDir);
-  } else if (selected.key === "quit") {
-    await handleMenuQuit(projectDir);
+  switch (selected.key) {
+    case "project-planner":
+      await handleMenuProjectPlanner(projectDir);
+      break;
+    case "quick-fix":
+      await handleMenuQuickFix(projectDir);
+      break;
+    case "debug":
+      await handleMenuDebug(projectDir);
+      break;
+    case "planner":
+      await handleMenuPlanner(projectDir);
+      break;
+    case "implement-plan":
+      await handleMenuImplementPlan(projectDir);
+      break;
+    case "status":
+      await handleStatus(projectDir);
+      break;
+    case "settings":
+      await handleSettingsShow(projectDir);
+      break;
+    case "quit":
+      await handleMenuQuit(projectDir);
+      break;
   }
 }
 
@@ -405,6 +439,167 @@ async function handleMenuProjectPlanner(projectDir: string): Promise<void> {
   notifyMetaIfRunning(projectDir, "[Menu] User started project planner. Standby — you'll be notified when the task list is finalized.");
 
   console.log(`SELECT_PANE:${session.tmuxPaneId}`);
+}
+
+async function handleMenuQuickFix(projectDir: string): Promise<void> {
+  const tmuxSession = getTmuxSession(projectDir);
+  if (!hasSession(tmuxSession)) {
+    log.error("Conductor is not running. Start with: conductor start");
+    return;
+  }
+
+  const task = await promptInput("What do you want to fix?");
+  if (!task) {
+    log.info("No task provided.");
+    return;
+  }
+
+  const id = generateSessionId("quick-fix");
+  const model = await getModelForAgent(projectDir, "quick-fix");
+  const prompt = buildQuickFixPrompt(id, task, projectDir);
+
+  const session = await startSession({
+    id,
+    role: "quick-fix",
+    model,
+    taskDescription: `[Quick Fix] ${task}`,
+    projectDir,
+    appendSystemPrompt: prompt,
+    cwd: projectDir,
+    interactive: true,
+    initMessage: `Quick fix task: ${task}. Read the relevant code and start fixing.`,
+  });
+
+  notifyMetaIfRunning(projectDir, `[Menu] User started quick-fix session: ${task}`);
+  console.log(`SELECT_PANE:${session.tmuxPaneId}`);
+}
+
+async function handleMenuDebug(projectDir: string): Promise<void> {
+  const tmuxSession = getTmuxSession(projectDir);
+  if (!hasSession(tmuxSession)) {
+    log.error("Conductor is not running. Start with: conductor start");
+    return;
+  }
+
+  const id = generateSessionId("debug");
+  const model = await getModelForAgent(projectDir, "debug");
+  const prompt = buildDebugPrompt(id, projectDir);
+
+  const session = await startSession({
+    id,
+    role: "debug",
+    model,
+    taskDescription: "[Debug] Interactive debugging session",
+    projectDir,
+    appendSystemPrompt: prompt,
+    cwd: projectDir,
+    interactive: true,
+    initMessage: "Debug session started. Ask the user what they want to debug.",
+  });
+
+  notifyMetaIfRunning(projectDir, "[Menu] User started debug session.");
+  console.log(`SELECT_PANE:${session.tmuxPaneId}`);
+}
+
+async function handleMenuPlanner(projectDir: string): Promise<void> {
+  const tmuxSession = getTmuxSession(projectDir);
+  if (!hasSession(tmuxSession)) {
+    log.error("Conductor is not running. Start with: conductor start");
+    return;
+  }
+
+  const task = await promptInput("What do you want to plan?");
+  if (!task) {
+    log.info("No task provided.");
+    return;
+  }
+
+  const id = generateSessionId("user-planner");
+  const model = await getModelForAgent(projectDir, "user-planner");
+  const prompt = buildUserPlannerPrompt(id, task, projectDir);
+
+  const session = await startSession({
+    id,
+    role: "user-planner",
+    model,
+    taskDescription: `[Planner] ${task}`,
+    projectDir,
+    appendSystemPrompt: prompt,
+    cwd: projectDir,
+    interactive: true,
+    initMessage: `Planning task: ${task}. Research the codebase and create implementation options.`,
+  });
+
+  notifyMetaIfRunning(projectDir, `[Menu] User started planner session: ${task}`);
+  console.log(`SELECT_PANE:${session.tmuxPaneId}`);
+}
+
+async function handleMenuImplementPlan(projectDir: string): Promise<void> {
+  const tmuxSession = getTmuxSession(projectDir);
+  if (!hasSession(tmuxSession)) {
+    log.error("Conductor is not running. Start with: conductor start");
+    return;
+  }
+
+  const state = await getState(projectDir);
+  const plans = (state.userPlans ?? []).filter((p) => p.status === "completed");
+
+  if (plans.length === 0) {
+    log.info("No plans available. Create one via the Planner menu option.");
+    return;
+  }
+
+  const menuItems = plans.map((p) => ({
+    key: p.id,
+    label: p.title,
+    description: p.planPath,
+  }));
+  menuItems.push({ key: "back", label: "Back", description: "Return to menu" });
+
+  const selected = await showMenu("Select a plan to implement", menuItems);
+  if (!selected || selected.key === "back") return;
+
+  const plan = plans.find((p) => p.id === selected.key);
+  if (!plan) return;
+
+  await updateUserPlanInState(projectDir, plan.id, { status: "implementing" });
+
+  const id = generateSessionId("user-worker");
+  const model = await getModelForAgent(projectDir, "worker");
+  const prompt = buildUserWorkerPrompt(id, plan.title, plan.planPath, projectDir);
+
+  // Use a unique negative taskId so it doesn't collide with real tasks
+  const syntheticTaskId = -(Date.now() % 1_000_000);
+
+  const loop: TaskLoop = {
+    taskId: syntheticTaskId,
+    status: "implementing",
+    plannerId: null,
+    workerId: id,
+    verifyFixLoopId: null,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    error: null,
+    userPlanId: plan.id,
+    userPlanPath: plan.planPath,
+    userPlanTitle: plan.title,
+  };
+  await addTaskLoopToState(projectDir, loop);
+
+  await startSession({
+    id,
+    role: "worker",
+    model,
+    taskDescription: `[Implement Plan] ${plan.title}`,
+    projectDir,
+    appendSystemPrompt: prompt,
+    cwd: projectDir,
+    taskId: syntheticTaskId,
+    initMessage: `Implement the plan: ${plan.title}. Read it via conductor_read_context("${plan.planPath}") and start implementing.`,
+  });
+
+  notifyMetaIfRunning(projectDir, `[Menu] User started plan implementation: ${plan.title} (worker: ${id})`);
+  log.success(`Worker ${id} spawned to implement: ${plan.title}`);
 }
 
 async function main(): Promise<void> {

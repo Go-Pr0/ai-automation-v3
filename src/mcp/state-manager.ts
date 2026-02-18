@@ -9,11 +9,13 @@ import {
   updateTaskLoop,
   addVerifyFixLoop,
   updateVerifyFixLoop,
+  addUserPlan,
+  updateUserPlan,
   findVerifyFixLoopByVerifier,
   findVerifyFixLoopByFixer,
   withStateLock,
 } from "../state/tracker.js";
-import type { ConductorState, SessionAgent, TaskLoop, VerifyFixLoop } from "../types.js";
+import type { ConductorState, SessionAgent, TaskLoop, VerifyFixLoop, UserPlan } from "../types.js";
 
 export async function getState(projectDir: string): Promise<ConductorState> {
   const existing = await loadState(projectDir);
@@ -129,6 +131,31 @@ export async function updateVerifyFixLoopInState(
   return withStateLock(projectDir, async () => {
     const state = await getState(projectDir);
     const updated = updateVerifyFixLoop(state, loopId, update);
+    await saveState(projectDir, updated);
+    return updated;
+  });
+}
+
+export async function addUserPlanToState(
+  projectDir: string,
+  plan: UserPlan,
+): Promise<ConductorState> {
+  return withStateLock(projectDir, async () => {
+    const state = await getState(projectDir);
+    const updated = addUserPlan(state, plan);
+    await saveState(projectDir, updated);
+    return updated;
+  });
+}
+
+export async function updateUserPlanInState(
+  projectDir: string,
+  planId: string,
+  update: Partial<UserPlan>,
+): Promise<ConductorState> {
+  return withStateLock(projectDir, async () => {
+    const state = await getState(projectDir);
+    const updated = updateUserPlan(state, planId, update);
     await saveState(projectDir, updated);
     return updated;
   });

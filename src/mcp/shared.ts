@@ -1,5 +1,5 @@
 import path from "node:path";
-import { sendKeysToPane, getMetaPaneTarget, sendToPipe } from "../terminal/tmux.js";
+import { sendToPipe } from "../terminal/tmux.js";
 import { metaPipePath, aiDir } from "../config.js";
 import { mcpLog } from "./logger.js";
 import { clog, clogError } from "../utils/file-logger.js";
@@ -45,29 +45,14 @@ export function normalizeAiPath(filePath: string, projectDir: string): { resolve
 }
 
 export function notifyMeta(projectDir: string, message: string): void {
-  const paneTarget = getMetaPaneTarget(projectDir);
-  clog("mcp:shared", `notifyMeta: pane=${paneTarget} message=${message.slice(0, 200)}`);
+  const pipePath = metaPipePath(projectDir);
+  clog("mcp:shared", `notifyMeta: pipe=${pipePath} len=${message.length} message=${message.slice(0, 200)}`);
 
-  // Primary: tmux paste-buffer + send-keys Enter (fast, synchronous, never blocks
-  // on pipe availability). The 0.15s Enter delay in sendKeysToPane prevents Ink's
-  // React state batching from swallowing the input.
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      sendKeysToPane(paneTarget, message);
-      clog("mcp:shared", `notifyMeta: sent via tmux (attempt ${attempt})`);
-      return;
-    } catch (err) {
-      clogError("mcp:shared", `notifyMeta tmux attempt ${attempt} failed`, err);
-    }
-  }
-
-  // Fallback: named pipe (only works when PTY wrapper is alive and listening)
   try {
-    const pipePath = metaPipePath(projectDir);
     sendToPipe(pipePath, message);
-    clog("mcp:shared", `notifyMeta: sent via pipe fallback`);
+    clog("mcp:shared", `notifyMeta: sent via pipe`);
   } catch (err) {
-    clogError("mcp:shared", `notifyMeta pipe fallback also failed`, err);
-    mcpLog(`Failed to notify meta via both tmux and pipe`);
+    clogError("mcp:shared", `notifyMeta pipe failed`, err);
+    mcpLog("Failed to notify meta via pipe");
   }
 }
